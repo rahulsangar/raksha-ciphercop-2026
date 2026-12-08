@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RAKSHA Control Room (demo)</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--bg:#0f1b2d;--card:#16263d;--ink:#e8eef7;--mute:#9db0c8;--red:#d64545;--org:#e07b30;--amb:#e0a030;--grn:#2e9e6a;--teal:#2a8c9a}
+*{box-sizing:border-box}body{margin:0;font:14px system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 14px;background:#0a1322}
+header h1{font-size:17px;margin:0 8px 0 0}.tag{background:#5b3b00;color:#ffd58a;padding:2px 8px;border-radius:10px;font-size:11px}
+button{background:var(--teal);color:#fff;border:0;border-radius:6px;padding:6px 10px;cursor:pointer;font-size:13px}
+button.red{background:var(--red)}button.ghost{background:#33475f}button.sel{background:#e0a030;color:#111}
+main{display:grid;grid-template-columns:1.05fr 1fr;gap:12px;padding:12px}@media(max-width:900px){main{grid-template-columns:1fr}}
+#map{height:360px;border-radius:8px}.card{background:var(--card);border-radius:8px;padding:10px;margin-bottom:10px}
+.inc{border-left:5px solid var(--mute)}.inc.HIGH{border-color:var(--red)}.inc.MED{border-color:var(--amb)}.inc.LOW{border-color:var(--grn)}
+.area{cursor:pointer;border:2px solid transparent}.area.sel{border-color:#e0a030}.area.conf{background:#1d3550}
+.row{display:flex;justify-content:space-between;gap:8px;align-items:center}.mute{color:var(--mute);font-size:12px}
+.pill{padding:2px 8px;border-radius:10px;font-size:11px;font-weight:700;color:#fff}
+.bar{display:flex;height:8px;border-radius:4px;overflow:hidden;background:#0c1626;margin:6px 0}.bar i{display:block}
+.legend{font-size:11px;color:var(--mute)}pre{white-space:pre-wrap;margin:6px 0 0;font-size:12px;color:var(--mute)}
+input{background:#0c1626;border:1px solid #33475f;color:var(--ink);border-radius:6px;padding:5px 8px;width:140px}
+h3{margin:0 0 8px}
+</style></head><body>
+<header><h1>RAKSHA | Control Room</h1><span class="tag">DEMO DATA, simulated delivery</span>
+<span id="alert" class="mute"></span>
+<button onclick="approve('SDMA duty officer')">Approve as Officer 1</button>
+<button onclick="approve('District Magistrate')">Approve as Officer 2</button>
+<button class="red" onclick="cancelAlert()">Cancel / send correction</button>
+<span style="flex:1"></span><button class="ghost" onclick="post('/api/replay')">Load demo replay</button>
+<button class="ghost" onclick="post('/api/reset')">Reset</button></header>
+<main><section><div id="map"></div>
+<p class="legend">Big circle = area (size = people at risk, colour = area status). Small dots = individual problems (red HIGH, amber MED, green LOW). Dot positions are approximate (PIN centroid plus an offset); a real system would geocode the address.</p>
+<h3>Area status <span class="mute">(AI proposes, an officer confirms the priority area)</span></h3>
+<div id="areas"></div>
+<div class="card"><b>Add a report (simulates call / SMS)</b><br><br>
+<input id="f_pin" placeholder="PIN e.g. 600042"> <input id="f_lm" placeholder="Address / landmark" style="width:200px"><br><br>
+<input id="f_text" placeholder="Problem and number of people" style="width:100%"><br><br>
+<button onclick="sendReport()">Submit report</button></div>
+<div class="card"><b>Audit log</b><pre id="audit"></pre></div></section>
+<section><div class="row"><h3 id="listTitle">Ranked problems</h3><button class="ghost" id="clearSel" onclick="selectArea(null)" style="display:none">Show all areas</button></div><div id="list"></div></section></main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const COL={life_threat:'#d64545',people_at_risk:'#e0a030',vulnerable:'#b06ad8',time_pressure:'#2a8c9a',corroboration:'#2e9e6a'};
+const ACOL={worst_case:'#d64545',people_at_risk:'#e0a030',high_cases:'#b06ad8',unserved_high:'#2a8c9a'};
+const ALAB={worst_case:'worst case',people_at_risk:'people at risk',high_cases:'HIGH cases',unserved_high:'HIGH waiting for a unit'};
+const LCOL={CRITICAL:'#d64545',SERIOUS:'#e07b30',WATCH:'#e0a030',QUIET:'#2e9e6a','NO REPORTS YET':'#6b7f99'};
+const TCOL={HIGH:'#d64545',MED:'#e0a030',LOW:'#2e9e6a'};
+let map=null,aLayer=null,iLayer=null,selected=null,last=null;
+try{map=L.map('map').setView([12.95,80.2],12);L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'&copy; OpenStreetMap'}).addTo(map);aLayer=L.layerGroup().addTo(map);iLayer=L.layerGroup().addTo(map)}catch(e){document.getElementById('map').textContent='Map needs internet (Leaflet CDN).'}
+async function post(u,b){const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});load();return r.json()}
+const approve=o=>post('/api/alert/approve',{official:o});
+async function cancelAlert(){const r=await post('/api/alert/cancel');alert(r.correction)}
+async function sendReport(){const r=await post('/api/report',{phone:'+91-demo-'+Math.floor(Math.random()*1e6),pin:f_pin.value,landmark:f_lm.value,text:f_text.value});if(r.error)alert(r.error);else f_text.value=''}
+async function dispatch(id){const o=prompt('Approving officer name (a human must approve every dispatch):','Duty Officer');if(!o)return;const r=await post('/api/incidents/'+id+'/dispatch',{official:o});alert(r.error||('SMS sent to '+r.unit+':\n'+r.sms))}
+async function reply(id,n){const r=await post('/api/incidents/'+id+'/reply',{reply:n});if(r.unit&&n==2)alert('Re-routed to '+r.unit)}
+async function priority(pin,clear){const o=prompt('Officer name (a human confirms the priority area):','Duty Officer');if(!o)return;const r=await post('/api/areas/'+pin+'/priority',{official:o,clear:clear});if(r.error)alert(r.error)}
+function selectArea(pin){selected=pin;if(map&&last){const a=last.areas.find(x=>x.pin===pin);if(a)map.setView([a.lat,a.lng],14);else map.setView([12.95,80.2],12)}render()}
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+function fmt(s){return s==null?'never':s<60?s+'s ago':Math.floor(s/60)+' min ago'}
+function areaColor(a){return a.label==='UNHEARD'?(a.silence==='red'?'#7a1212':'#e0a030'):LCOL[a.label]}
+function render(){
+ const s=last;if(!s)return;
+ const a=s.alert;document.getElementById('alert').textContent='Alert: '+a.status.toUpperCase()+' ('+a.approvals.length+'/2 approvals)';
+ if(aLayer){aLayer.clearLayers();iLayer.clearLayers();
+  s.areas.forEach(x=>L.circle([x.lat,x.lng],{radius:600+x.people_at_risk*45,color:areaColor(x),fillColor:areaColor(x),fillOpacity:.25,weight:2}).bindTooltip(x.name+' ('+x.pin+') | '+x.label+' | score '+x.score).on('click',()=>selectArea(x.pin)).addTo(aLayer));
+  s.incidents.filter(i=>i.need!=='info').forEach(i=>L.circleMarker([i.lat,i.lng],{radius:7,color:'#fff',weight:1,fillColor:TCOL[i.tier],fillOpacity:.95}).bindPopup('<b>'+i.score+' | '+i.tier+' | '+esc(i.need.toUpperCase())+'</b><br>'+esc(i.landmark)+'<br>~'+i.people+' people').addTo(iLayer))}
+ document.getElementById('areas').innerHTML=s.areas.map(x=>{
+  const col=areaColor(x),pk=Object.keys(x.breakdown||{});
+  const bar=pk.length?'<div class="bar">'+pk.map(k=>'<i title="'+ALAB[k]+' '+x.breakdown[k]+'" style="width:'+x.breakdown[k]+'%;background:'+ACOL[k]+'"></i>').join('')+'</div><div class="mute">'+pk.map(k=>ALAB[k]+' '+x.breakdown[k]).join(' / ')+'</div>':'';
+  const needs=Object.keys(x.needs).map(k=>k+' '+x.needs[k]).join(', ')||'none';
+  const body=x.reports?('<div>'+x.cases.HIGH+' HIGH, '+x.cases.MED+' MED, '+x.cases.LOW+' LOW problems | <b>'+x.people_at_risk+'</b> people at risk | '+x.vulnerable_cases+' with children, elderly or pregnant</div>'+
+   '<div class="mute">Needs: '+esc(needs)+' | Units: '+x.dispatched+' dispatched, '+x.high_waiting+' HIGH waiting | Last heard '+fmt(x.last_heard_s)+'</div>'+(x.top_case?'<div class="mute">Top case: '+x.top_case.score+' '+esc(x.top_case.need)+' at '+esc(x.top_case.landmark)+'</div>':'')+bar):('<div>'+esc(x.note)+'</div><div class="mute">Last heard '+fmt(x.last_heard_s)+'. Silence is never treated as safe.</div>');
+  const conf=x.confirmed_priority?'<span class="pill" style="background:#2e9e6a">PRIORITY confirmed by '+esc(x.confirmed_priority)+'</span> <button class="ghost" onclick="event.stopPropagation();priority(\''+x.pin+'\',true)">Clear</button>':'<button onclick="event.stopPropagation();priority(\''+x.pin+'\',false)">Mark priority area</button>';
+  return '<div class="card area'+(selected===x.pin?' sel':'')+(x.confirmed_priority?' conf':'')+'" onclick="selectArea(\''+x.pin+'\')"><div class="row"><b>'+esc(x.pin)+' '+esc(x.name)+'</b><span><span class="pill" style="background:'+col+'">'+esc(x.label)+(x.label==='UNHEARD'?' ('+x.silence+')':'')+'</span> <b>'+x.score+'</b></span></div>'+body+'<div style="margin-top:6px">'+conf+'</div></div>'}).join('');
+ const shown=s.incidents.filter(i=>(i.need!=='info'||i.tier!=='LOW')&&(!selected||i.pin===selected)).slice(0,20);
+ const sa=selected&&s.areas.find(x=>x.pin===selected);
+ document.getElementById('listTitle').textContent=sa?'Problems in '+sa.name+' ('+sa.pin+')':'Ranked problems (all areas)';
+ document.getElementById('clearSel').style.display=selected?'':'none';
+ document.getElementById('list').innerHTML=shown.map(i=>{
+  const b=i.breakdown;
+  const bar=Object.keys(b).map(k=>'<i title="'+k+' '+b[k]+'" style="width:'+b[k]+'%;background:'+COL[k]+'"></i>').join('');
+  const btn=i.unit?'<span class="mute">'+esc(i.status)+': '+esc(i.unit)+'</span> <button class="ghost" onclick="reply(\''+i.id+'\',1)">Unit: accept</button> <button class="ghost" onclick="reply(\''+i.id+'\',2)">Unit: unable</button>':
+   '<button onclick="dispatch(\''+i.id+'\')">Approve dispatch'+(i.suggested_unit?' &rarr; '+esc(i.suggested_unit):'')+'</button>';
+  return '<div class="card inc '+i.tier+'"><div class="row"><b>'+i.score+' | '+i.tier+' | '+esc(i.need.toUpperCase())+' | ~'+i.people+' people</b><span class="mute">'+i.confidence+' ('+i.callers+' caller'+(i.callers>1?'s':'')+')</span></div>'+
+  '<div class="mute">'+esc(i.pin)+' '+esc(i.landmark)+(i.life_override?' | life-threat floor applied':'')+'</div>'+
+  '<div class="bar">'+bar+'</div><div class="mute">life '+b.life_threat+' / people '+b.people_at_risk+' / vulnerable '+b.vulnerable+' / time '+b.time_pressure+' / corroboration '+b.corroboration+'</div>'+
+  '<pre>"'+esc(i.sample_text)+'"</pre><div style="margin-top:8px">'+btn+'</div></div>'}).join('')||'<p class="mute">No problems to show. Click "Load demo replay".</p>';
+ document.getElementById('audit').textContent=s.audit.map(x=>x.t+' '+x.actor+': '+x.action+' '+x.detail).join('\n')||'(empty)';
+}
+async function load(){last=await (await fetch('/api/state')).json();render()}
+load();setInterval(load,3000);
+</script></body></html>

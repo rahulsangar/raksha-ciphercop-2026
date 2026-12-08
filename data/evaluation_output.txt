@@ -1,0 +1,14 @@
+reports: 40   incidents (truth): 33   incidents (predicted): 33
+need accuracy:            36/40 = 90%
+priority tier accuracy:   35/40 = 88%
+under-triaged (too low):  5   over-triaged (too high): 0
+people count exact:       40/40 = 100%
+duplicate merge precision 100%, recall 100%
+top-12 ranking precision (HIGH incidents ranked on top): 83%
+
+Mistakes (id, exp need, exp tier, got need, got tier, score, text):
+  (27, 'medical', 'MED', 'medical', 'LOW', 34, 'Deep cut on hand, bleeding but controlled with cloth, need a clinic, a')
+  (36, 'rescue', 'HIGH', 'info', 'LOW', 23, 'Boat needed, water has reached the first floor, 7 people here, getting')
+  (37, 'medical', 'MED', 'info', 'LOW', 17, 'Our grandmother is very sick and cannot get up, 3 of us, no way to get')
+  (38, 'rescue', 'MED', 'info', 'LOW', 23, 'Our road is flooded and we are scared, 5 people, not sure what to do')
+  (39, 'medical', 'HIGH', 'info', 'MED', 47, 'Hum 4 log hain, ghar mein paani aa gaya, ek buzurg behosh ho gaye hain')
